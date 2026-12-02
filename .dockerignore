@@ -1,0 +1,46 @@
+# Docker ignore file
+# Empêche Docker de copier des fichiers inutiles dans l'image
+
+# Données volumineuses
+data/bronze/
+data/silver/
+data/gold/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Environnements virtuels
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+
+# Logs
+*.log
+logs/
+
+# Variables d'environnement sensibles
+.env.local
+.env.production
+
+# OS
+.DS_Store
+Thumbs.db

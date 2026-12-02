@@ -1,0 +1,60 @@
+# ================================================================
+# SMART RETAIL ANALYTICS — .gitignore
+# ================================================================
+
+# Données brutes et générées (trop volumineuses pour Git)
+data/raw/*.csv
+data/bronze/
+data/silver/
+data/gold/
+
+# Variables d'environnement sensibles
+.env.local
+.env.production
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# Environnements virtuels
+.venv/
+venv/
+ENV/
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+airflow/logs/
+
+# Modèles ML (trop volumineux)
+*.pkl
+*.joblib
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Secrets locaux (voir .env.example)
+.env
+
+# Jeu de données synthétique (regénéré par scripts/generate_dataset.py)
+/ecommerce_data.csv
+*.csv
+
+# Fichiers obsolètes
+*.bak
+docker-compose-old.yml

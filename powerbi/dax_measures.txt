@@ -1,0 +1,105 @@
+// ================================================================
+// SMART RETAIL ANALYTICS — Mesures DAX pour Power BI
+// ================================================================
+// Ces mesures sont à créer dans Power BI Desktop pour
+// construire les KPIs du dashboard professionnel.
+// ================================================================
+
+
+// ================================================================
+// 1. MESURES GLOBALES (KPIs)
+// ================================================================
+
+// Chiffre d'Affaires Total
+Total Revenue = SUM(gold_kpis_global[total_revenue])
+
+// Nombre total de commandes
+Total Orders = SUM(gold_kpis_global[total_orders])
+
+// Nombre total de clients uniques
+Total Customers = SUM(gold_kpis_global[total_customers])
+
+// Panier Moyen
+Average Basket = DIVIDE([Total Revenue], [Total Orders], 0)
+
+// Coût de livraison total
+Total Freight = SUM(gold_kpis_global[total_freight_cost])
+
+// Marge de livraison (Frais / CA)
+Freight Ratio % = DIVIDE([Total Freight], [Total Revenue], 0)
+
+
+// ================================================================
+// 2. MESURES TEMPORELLES (Time Intelligence)
+// ================================================================
+// Nécessite une table Calendrier liée à vos dates de commandes.
+
+// CA du mois en cours
+Revenue MTD = TOTALMTD([Total Revenue], 'Calendar'[Date])
+
+// CA du mois précédent
+Revenue Prev Month = CALCULATE([Total Revenue], PREVIOUSMONTH('Calendar'[Date]))
+
+// Croissance du CA (MoM - Month over Month)
+Revenue Growth MoM % = 
+VAR CurrentMonth = [Total Revenue]
+VAR PrevMonth = [Revenue Prev Month]
+RETURN
+DIVIDE(CurrentMonth - PrevMonth, PrevMonth, 0)
+
+// CA de l'année en cours (YTD)
+Revenue YTD = TOTALYTD([Total Revenue], 'Calendar'[Date])
+
+
+// ================================================================
+// 3. MESURES SATISFACTION & LIVRAISON
+// ================================================================
+
+// Note moyenne des avis (sur 5)
+Average Review Score = AVERAGE(gold_kpis_global[average_review_score])
+
+// Délai de livraison moyen (en jours)
+Average Delivery Days = AVERAGE(gold_kpis_global[average_delivery_days])
+
+// Pourcentage de livraisons rapides (< 7 jours)
+Fast Delivery % = 
+DIVIDE(
+    SUM(gold_kpis_global[fast_delivery_count]),
+    [Total Orders],
+    0
+)
+
+
+// ================================================================
+// 4. MESURES MACHINE LEARNING
+// ================================================================
+
+// Chiffre d'affaires prédit (par le modèle Random Forest)
+Predicted Revenue = SUM(ml_predictions[predicted_total])
+
+// Erreur Absolue Moyenne (MAE) du modèle
+Model MAE = AVERAGE(ml_predictions[absolute_error])
+
+// Précision (CA Réel vs CA Prédit)
+Prediction Accuracy % = 
+VAR Error = ABS([Total Revenue] - [Predicted Revenue])
+RETURN
+1 - DIVIDE(Error, [Total Revenue], 1)
+
+
+// ================================================================
+// 5. CRÉATION DE LA TABLE CALENDRIER (Nouvelle Table)
+// ================================================================
+// Cliquez sur "Nouvelle Table" et collez ce code :
+
+Calendar = 
+ADDCOLUMNS(
+    CALENDAR(DATE(2017,1,1), DATE(2023,12,31)),
+    "Year", YEAR([Date]),
+    "Month Number", MONTH([Date]),
+    "Month Name", FORMAT([Date], "MMMM"),
+    "Quarter", "Q" & FORMAT([Date], "Q"),
+    "Year-Month", FORMAT([Date], "YYYY-MM"),
+    "Day of Week", WEEKDAY([Date], 2),
+    "Day Name", FORMAT([Date], "dddd")
+)

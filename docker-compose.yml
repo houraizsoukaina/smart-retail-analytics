@@ -1,0 +1,464 @@
+# ================================================================
+# SMART RETAIL ANALYTICS — Docker Compose
+# ================================================================
+# Ce fichier lance l'intégralité de l'infrastructure Big Data.
+#
+# SERVICES :
+#   1. Zookeeper        — Coordinateur Kafka
+#   2. Kafka            — Message Broker
+#   3. Kafka UI         — Interface web Kafka
+#   4. Spark Master     — Nœud maître Spark
+#   5. Spark Worker     — Nœud worker Spark
+#   6. MinIO            — Data Lake S3-compatible
+#   7. MinIO Init       — Création automatique des buckets
+#   8. PostgreSQL       — Base de données Airflow
+#   9. Airflow Init     — Initialisation Airflow
+#  10. Airflow Webserver— Interface web Airflow
+#  11. Airflow Scheduler— Planificateur Airflow
+#
+# LANCEMENT : docker-compose up -d
+# ARRÊT     : docker-compose down
+# LOGS      : docker-compose logs -f [service]
+# ================================================================
+
+# ================================================================
+# RÉSEAUX
+# ================================================================
+networks:
+  smart_retail_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# ================================================================
+# VOLUMES PERSISTANTS
+# ================================================================
+volumes:
+  # Kafka / Zookeeper
+  zookeeper_data:
+  zookeeper_log:
+  kafka_data:
+
+  # MinIO
+  minio_data:
+
+  # PostgreSQL (Airflow)
+  postgres_data:
+
+  # Airflow
+  airflow_logs:
+
+  # Spark
+  spark_data:
+
+    # ================================================================
+    # SERVICES
+    # ================================================================
+services:
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  1. ZOOKEEPER — Coordinateur du cluster Kafka           │
+  # │     Rôle : Gérer la configuration et l'état du cluster  │
+  # └─────────────────────────────────────────────────────────┘
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    hostname: zookeeper
+    networks:
+      - smart_retail_net
+    ports:
+      - "2181:2181" # Port Zookeeper standard
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+    environment:
+      # Identifiant du serveur Zookeeper dans le cluster
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_INIT_LIMIT: 5
+      ZOOKEEPER_SYNC_LIMIT: 2
+      KAFKA_OPTS: '-Dzookeeper.4lw.commands.whitelist=*'
+    healthcheck:
+      test: echo ruok | nc localhost 2181 | grep imok
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  2. KAFKA — Message Broker temps réel                   │
+  # │     Rôle : Recevoir et distribuer les messages          │
+  # │     Topic : ecommerce_orders                            │
+  # └─────────────────────────────────────────────────────────┘
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    hostname: kafka
+    networks:
+      - smart_retail_net
+    ports:
+      - "9092:9092" # Port accessible depuis l'hôte
+      - "29092:29092" # Port interne (entre conteneurs)
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      # Connexion à Zookeeper
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+
+      # Identifiant du broker Kafka
+      KAFKA_BROKER_ID: 1
+
+      # Listeners : deux configurations
+      # - PLAINTEXT_HOST : accessible depuis Windows (localhost:9092)
+      # - PLAINTEXT       : accessible entre conteneurs (kafka:29092)
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Réplication et partitions
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_NUM_PARTITIONS: 3 # 3 partitions pour le parallélisme
+
+      # Rétention des messages : 7 jours
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_RETENTION_BYTES: 1073741824 # 1 GB par partition
+
+      # Performance
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_MESSAGE_MAX_BYTES: 10485760 # 10 MB max par message
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+    healthcheck:
+      test: kafka-broker-api-versions --bootstrap-server localhost:9092
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  3. KAFKA UI — Interface graphique Kafka                │
+  # │     Accès : http://localhost:8080                       │
+  # │     Permet de : voir les topics, messages, consumers    │
+  # └─────────────────────────────────────────────────────────┘
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    hostname: kafka-ui
+    networks:
+      - smart_retail_net
+    ports:
+      - "8080:8080" # Interface web Kafka UI
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: SmartRetailCluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+      DYNAMIC_CONFIG_ENABLED: 'true'
+      AUTH_TYPE: "disabled" # Pas d'auth en dev
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  4. SPARK MASTER — Nœud maître Spark                   │
+  # │     Rôle : Gérer et distribuer les tâches Spark         │
+  # │     Accès : http://localhost:8081                       │
+  # └─────────────────────────────────────────────────────────┘
+  spark-master:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: spark-master
+    hostname: spark-master
+    user: "0:0"
+    networks:
+      - smart_retail_net
+    ports:
+      - "8081:8080"
+      - "7077:7077"
+      - "4040:4040"
+    volumes:
+      - ./spark:/app/spark
+      - ./data:/app/data
+      - ./kafka:/app/kafka
+      - ./scripts:/app/scripts
+      - spark_data:/app/spark_work
+    environment:
+      SPARK_MODE: master
+      SPARK_MASTER_HOST: spark-master
+      SPARK_MASTER_PORT: 7077
+      SPARK_MASTER_WEBUI_PORT: 8080
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+      SPARK_USER: root
+      HADOOP_USER_NAME: root
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin123
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    env_file:
+      - .env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080 || exit 1" ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  5. SPARK WORKER — Nœud worker Spark                   │
+  # │     Rôle : Exécuter les tâches assignées par le Master  │
+  # └─────────────────────────────────────────────────────────┘
+  spark-worker:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: spark-worker
+    hostname: spark-worker
+    user: "0:0"
+    networks:
+      - smart_retail_net
+    ports:
+      - "8082:8081"
+    volumes:
+      - ./spark:/app/spark
+      - ./data:/app/data
+      - ./kafka:/app/kafka
+      - ./scripts:/app/scripts
+      - spark_data:/app/spark_work
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_WEBUI_PORT: 8081
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+      SPARK_USER: root
+      HADOOP_USER_NAME: root
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin123
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    env_file:
+      - .env
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    restart: unless-stopped
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  6. MINIO — Data Lake S3-compatible                     │
+  # │     Rôle : Stocker les données (Bronze/Silver/Gold)     │
+  # │     Console : http://localhost:9001                     │
+  # │     Login   : minioadmin / minioadmin123                │
+  # └─────────────────────────────────────────────────────────┘
+  minio:
+    image: minio/minio:RELEASE.2024-01-16T16-07-38Z
+    container_name: minio
+    hostname: minio
+    networks:
+      - smart_retail_net
+    ports:
+      - "9000:9000" # API S3 (utilisée par Spark)
+      - "9001:9001" # Console web MinIO
+    volumes:
+      - minio_data:/data
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+      MINIO_VOLUMES: /data
+      # Activation de la console
+      MINIO_BROWSER: on
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: [ "CMD-SHELL", "exit 0" ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  7. MINIO INIT — Création automatique des buckets       │
+  # │     Rôle : Créer bronze, silver, gold au démarrage      │
+  # └─────────────────────────────────────────────────────────┘
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    networks:
+      - smart_retail_net
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c " echo '=== MinIO Init : Création des buckets ===' && /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin123 && /usr/bin/mc mb --ignore-existing myminio/bronze && /usr/bin/mc mb --ignore-existing myminio/silver && /usr/bin/mc mb --ignore-existing myminio/gold && /usr/bin/mc mb --ignore-existing myminio/checkpoints && /usr/bin/mc anonymous set download myminio/gold && echo '=== Buckets créés : bronze, silver, gold, checkpoints ===' && /usr/bin/mc ls myminio "
+    restart: on-failure
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  8. POSTGRESQL — Base de données d'Airflow              │
+  # │     Rôle : Stocker les métadonnées des DAGs et tâches   │
+  # └─────────────────────────────────────────────────────────┘
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    hostname: postgres
+    networks:
+      - smart_retail_net
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    healthcheck:
+      test: pg_isready -U airflow -d airflow
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  9. AIRFLOW INIT — Initialisation de la base Airflow    │
+  # │     Rôle : Créer les tables et l'utilisateur admin      │
+  # │     S'exécute une seule fois au premier démarrage       │
+  # └─────────────────────────────────────────────────────────┘
+  airflow-init:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    container_name: airflow-init
+    networks:
+      - smart_retail_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: 46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLt0nIe-4Y=
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__WEBSERVER__SECRET_KEY: smart_retail_secret_key
+      _AIRFLOW_DB_UPGRADE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+      _AIRFLOW_WWW_USER_FIRSTNAME: Smart
+      _AIRFLOW_WWW_USER_LASTNAME: Retail
+      _AIRFLOW_WWW_USER_EMAIL: admin@smartretail.com
+      _AIRFLOW_WWW_USER_ROLE: Admin
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+    command: bash -c "airflow db migrate && (airflow users create --username admin --password admin --firstname Smart --lastname Retail --role Admin --email admin@smartretail.com || echo 'admin already exists') && echo '=== Airflow initialisé avec succès ==='"
+    restart: on-failure
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  10. AIRFLOW WEBSERVER — Interface web Airflow          │
+  # │      Rôle : Monitorer et gérer les DAGs                 │
+  # │      Accès : http://localhost:8083                      │
+  # │      Login : admin / admin                              │
+  # └─────────────────────────────────────────────────────────┘
+  airflow-webserver:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    container_name: airflow-webserver
+    hostname: airflow-webserver
+    networks:
+      - smart_retail_net
+    ports:
+      - "8083:8080" # Interface web Airflow
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./spark:/app/spark
+      - ./data:/app/data
+      - airflow_logs:/opt/airflow/logs
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: 46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLt0nIe-4Y=
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__WEBSERVER__SECRET_KEY: smart_retail_secret_key
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: 'true'
+      AIRFLOW__WEBSERVER__WORKERS: 2
+      # Variables pour les DAGs
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin123
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPARK_MASTER_URL: spark://spark-master:7077
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    command: webserver
+    healthcheck:
+      test: curl -f http://localhost:8080/health || exit 1
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  # ┌─────────────────────────────────────────────────────────┐
+  # │  11. AIRFLOW SCHEDULER — Planificateur des DAGs         │
+  # │      Rôle : Déclencher les tâches selon le planning     │
+  # └─────────────────────────────────────────────────────────┘
+  airflow-scheduler:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    container_name: airflow-scheduler
+    hostname: airflow-scheduler
+    networks:
+      - smart_retail_net
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./spark:/app/spark
+      - ./data:/app/data
+      - airflow_logs:/opt/airflow/logs
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: 46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLt0nIe-4Y=
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: 10
+      # Variables pour les DAGs
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin123
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPARK_MASTER_URL: spark://spark-master:7077
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    command: scheduler
+    healthcheck:
+      test: airflow jobs check --job-type SchedulerJob --hostname airflow-scheduler
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
